@@ -1,0 +1,19 @@
+# Copy to config.local. Use absolute paths on the cluster.
+MODEL_ROOT=''
+RUN_ROOT=''
+SFT_DATA=''
+ISAAC_PYTHON=''
+# Leave empty to inherit the scheduler GPU allocation.
+SERVE_GPUS=''
+TP=2
+MAX_LEN=4096
+GPU_UTIL=0.90
+PORT=8000
+TASK=Isaac-Cartpole-v0
+TASK_IMPORT=''
+NUM_ENVS=2
+HORIZON=8
+UPDATES=1
+SFT_EPOCHS=1
+INSTRUCTION='Balance the pole on the cart.'
+CUDA_BUILD=cu130

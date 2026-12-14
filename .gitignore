@@ -5,3 +5,8 @@
 !/deploy.sh
 !/weights.py
 !/check.py
+!/config.example
+!/probe.py
+!/train.sh
+!/policy.py
+!/sim.py

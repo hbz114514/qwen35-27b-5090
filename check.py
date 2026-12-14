@@ -20,6 +20,6 @@ request = Request(base + "/chat/completions", data=json.dumps(payload).encode(),
 with urlopen(request, timeout=180) as response:
     result = json.load(response)
 answer = result["choices"][0]["message"]["content"]
-if not answer or not answer.strip():
-    raise SystemExit("Empty response")
+if not answer or "5" not in answer:
+    raise SystemExit("Expected 5 in model response")
 print(answer, result.get("usage"))

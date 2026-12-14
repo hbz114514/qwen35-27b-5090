@@ -66,14 +66,17 @@ def prepare(kind):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["download", "check-int4"])
+    parser.add_argument("action", choices=["download", "int4", "bf16", "check-int4", "check-bf16"])
     action = parser.parse_args().action
     for name in SOURCES:
         require(not (ROOT / name).is_symlink(), "Use separate real model directories")
-    if action == "download":
+    if action in SOURCES:
+        prepare(action)
+    elif action == "download":
         for name in SOURCES:
             prepare(name)
     else:
-        stamp = ROOT / "int4" / ".verified.json"
+        kind = action.removeprefix("check-")
+        stamp = ROOT / kind / ".verified.json"
         require(stamp.is_file(), "Run bash deploy.sh download first")
-        verify("int4", json.loads(stamp.read_text()), full=False)
+        verify(kind, json.loads(stamp.read_text()), full=False)
