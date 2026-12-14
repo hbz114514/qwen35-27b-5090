@@ -1,18 +1,22 @@
-# 启智平台 · 4090 部署与 Isaac Lab PPO，H100 SFT
+# 在启智平台部署 Qwen3.5-27B，并用 Isaac Lab 训练连续动作策略
 
-分支 `cluster/4090-ppo-h100-sft`。原 5090 版留在 main。所有命令只在云端 Linux x86_64 执行。按同一节点多卡设计，无跨节点通信配置。平台调度器负责分配 GPU，每个阶段只启动一个作业进程。以下是待实卡验收的起始配置。
+如果只需要在 RTX 4090 上启动 INT4 文本服务，完成第 1 节即可。训练策略时，先在 4090 上检查 Isaac Lab 环境，再切换到 H100 做监督微调（SFT），最后回到 4090 做在线 PPO。两个阶段通过共享 SSD 传递训练结果，PPO 直接用策略模型采样，无需启动文本服务。
 
-| 作业 | 建议申请 | 成功标志 |
+本分支 `cluster/4090-ppo-h100-sft` 支持单节点多卡，原来的 RTX 5090 单卡版本保留在 `main`。下表给出首次申请资源的建议，尚未在启智平台实卡验证。
+
+| 作业 | 建议申请的 GPU | 如何确认作业完成 |
 | --- | --- | --- |
-| GPTQ INT4 文本服务 | 同节点 2 × 4090 24 GB，必要时 4 张 | smoke 输出 PASS 且临时服务退出 |
-| 动作监督微调 | 1 × H100 80 GB | RUN_ROOT/sft/READY |
-| 在线 PPO | 同节点 3 × 4090，前两张分层加载策略，第三张运行 Isaac Lab | 打印 reward、loss，生成 RUN_ROOT/ppo/READY |
+| GPTQ INT4 文本服务 | 同一节点的 2 张 RTX 4090 24 GB | 默认配置下，`smoke` 输出 `PASS: INT4 chat completion on TP=2` 并正常退出 |
+| 连续动作 SFT | 1 张 H100 80 GB | 生成 `$RUN_ROOT/sft/READY` |
+| Isaac Lab 在线 PPO | 同一节点的 3 张 RTX 4090 | 日志中有 `mean reward` 和 `last loss`，且生成 `$RUN_ROOT/ppo/READY` |
 
-## 1. 先验收 4090 部署
+## 1. 在两张 RTX 4090 上验证 INT4 文本服务
 
-选 Ubuntu 22.04/24.04、Python 3.11 和 venv、Git、curl、编译工具、建议 96 GB 以上主存、容器共享内存建议 8 GiB 起。共享 SSD 建议预留 200 GB 以上，另计 Isaac Lab 资产和训练数据。确保能访问 GitHub、PyPI、Hugging Face 文件服务。私库使用已授权的 Git 凭证，勿把密钥写入仓库。
+以下命令均在云端 Linux x86_64 节点执行。每项作业只需启动一次脚本，由脚本安排各进程使用的 GPU。建议选择 Ubuntu 22.04 或 24.04，准备 Python 3.11、venv、Git、curl 和编译工具。建议分配至少 96 GB 系统内存和 8 GiB 容器共享内存。若要完成部署和训练，建议在共享 SSD 上预留至少 200 GB，另计仿真资产和训练数据。
 
-在共享 SSD 上运行以下命令，后续回到同一工作目录。
+### 配置共享目录和 CUDA 版本
+
+先进入共享 SSD 上的工作目录。节点需要能访问 GitHub、PyPI 和 Hugging Face 文件服务。克隆私有仓库时使用已授权的 Git 凭证。
 
 ```bash
 git clone -b cluster/4090-ppo-h100-sft https://github.com/hbz114514/qwen35-27b-5090.git qwen35-4090
@@ -22,51 +26,78 @@ nvidia-smi
 nano config.local
 ```
 
-首次只填 MODEL_ROOT，使用共享 SSD 的绝对路径。config.local 属于 Bash 配置，等号两侧不要留空格。检查驱动支持的 CUDA 上限，默认 CUDA_BUILD=cu130，需要 CUDA 13.0 兼容驱动。支持 12.9 的节点可选 cu129，使用 vLLM 官方 GitHub wheel 和 PyTorch cu129 源。切换版本时使用新的虚拟环境目录或新克隆。SFT 和 PPO 可按各自节点的驱动分别安装。ISAAC_PYTHON 使用平台单独的 Isaac Lab 环境。
+首次部署只需填写 `MODEL_ROOT`，并根据节点驱动确认 `CUDA_BUILD`。脚本直接读取 `config.local`，请沿用[配置模板](config.example) 的 Bash 语法，等号两侧不要留空格。训练数据路径可以暂时留空。
+
+| 配置项 | 首次部署时的设置 |
+| --- | --- |
+| `MODEL_ROOT` | 填写共享 SSD 上存放模型的绝对路径。脚本会在其中创建 `int4` 和 `bf16` 子目录 |
+| `CUDA_BUILD` | 驱动支持 CUDA 13.0 时使用默认的 `cu130`。若只支持到 CUDA 12.9，填写 `cu129`，安装时还需访问 GitHub Releases 和 PyTorch 下载源 |
+| `SERVE_GPUS` | 留空以继承平台分配的 `CUDA_VISIBLE_DEVICES`。只有确认卡号或 UUID 映射后才手动指定 |
+| `TP` | 双卡使用 `2`，四卡使用 `4`。部署脚本只接受这两个值 |
+
+### 检查通信，再下载权重
 
 ```bash
 bash deploy.sh setup
 bash deploy.sh probe
+```
+
+`setup` 在仓库内创建 `.serve4090` 虚拟环境。`probe` 显示 GPU 拓扑和共享内存，检查前 `TP` 张可见卡的型号、空闲显存，并执行 NCCL BF16 all-reduce。默认配置 `GPU_UTIL=0.90` 要求每张卡至少有 90% 的显存空闲。
+
+看到 `PASS: NCCL all_reduce 2` 后，再执行下面两条命令。这个标志只说明双卡通信测试通过，此时还没有加载模型。
+
+```bash
 bash deploy.sh int4
 bash deploy.sh smoke
 ```
 
-- probe 检查调度器分配的前 TP 张可见卡、空闲显存、拓扑及 NCCL BF16 all-reduce。SERVE_GPUS 留空即可，避免覆盖平台提供的 CUDA_VISIBLE_DEVICES。仅在已确认映射时手填卡号或 UUID。
-- int4 只下载官方 Qwen3.5-27B-GPTQ-Int4，约 30.26 GB。download 同时下载 BF16 和 INT4。两份快照固定提交并检查文件大小和 LFS SHA256。若先只下载 INT4，在第 3 步补齐 BF16，约 55.59 GB。保留整个 MODEL_ROOT/bf16，释放持久盘之前另做备份。
-- smoke 自动启动临时服务，等待健康检查，检查模型名并请求 2+3，回答含 5 才通过。结束后停止临时服务。日志位于 MODEL_ROOT/serve-*.log。下载和环境安装不会自动启动推理。
+`int4` 下载约 30.26 GB 的[官方 GPTQ INT4 权重](https://huggingface.co/Qwen/Qwen3.5-27B-GPTQ-Int4)。若想同时保留约 55.59 GB 的 BF16 原始权重，可将第一条命令换为 `bash deploy.sh download`。两份权重分别保存，下载脚本按固定的模型版本校验文件大小和 LFS 文件的 SHA256。只下载 INT4 的用户可在第 3 节补齐 BF16。
 
-长期服务前台运行，第二个终端验证。Ctrl+C 关闭。只监听 127.0.0.1，适用于独占节点，可通过平台 SSH 隧道访问。
+`smoke` 会再次检查通信，启动临时服务，等待健康检查通过，再核对模型名并发送一道加法题。脚本检查回答中是否包含数字 5。双卡部署成功时，终端会输出以下信息，随后脚本关闭临时服务。
+
+```text
+PASS: INT4 chat completion on TP=2
+```
+
+### 持续运行文本服务
+
+需要持续提供 API 时，在第一个终端执行以下命令，保持终端打开。
 
 ```bash
 bash deploy.sh serve
-# 第二个终端在相同目录运行
-bash deploy.sh test
 ```
 
-OpenAI API 地址为 http://127.0.0.1:8000/v1，模型名 qwen35-27b-int4。默认纯文本、并发 1、上下文 4096，关闭 CUDA Graph 和自定义 all-reduce。只加载 int4 目录。该服务用于验证官方量化模型部署，不能直接调用 SFT/PPO 连续动作头。PPO 自行采样，运行前停止 vLLM，避免重复占卡。
+等服务启动后，在同一节点的第二个终端进入仓库目录，执行 `bash deploy.sh test`。默认 API 地址为 `http://127.0.0.1:8000/v1`，模型名为 `qwen35-27b-int4`。服务只监听本机回环地址，远程访问可使用平台的 SSH 隧道。
 
-### 4090 排障顺序
+vLLM 只加载 `$MODEL_ROOT/int4`，默认并发为 1，输入和输出合计最多 4096 个 token，关闭 CUDA Graph 和自定义 all-reduce。这个接口只处理文本，无法调用后续训练的连续动作头。开始仿真或训练前，在第一个终端按 Ctrl+C 停止服务，释放显存。
 
-1. probe 不通过时先核实同节点卡数、空闲显存、容器共享内存与驱动。脚本默认 NCCL_P2P_DISABLE=1。运行 `NCCL_DEBUG=INFO bash deploy.sh probe` 获取诊断。平台确认支持直连后才尝试设置为 0。
-2. 端口已占用时修改 config.local 的 PORT。加载失败时查看日志里的第一条异常。显存紧张先排除旧服务，再把 MAX_LEN 降至 2048，仍不足时申请四张卡并设 TP=4。不要用 TP=3。
-3. 快照校验失败，移走损坏文件及该快照的 .verified.json 后重新下载。保留另一份权重。不要在多个作业中并发写同一个快照。
-4. 切换节点后检查共享 SSD 挂载位置。若 Python 解释器路径或系统镜像变化，重建相应虚拟环境。不要把本地 Windows 路径写入配置。
+### 按失败位置排查
 
-## 2. 先单独验证 Isaac Lab
+| 现象 | 处理方法 |
+| --- | --- |
+| `probe` 未通过 | 检查同一节点的可见卡数、空闲显存、驱动和 `/dev/shm`。用 `NCCL_DEBUG=INFO bash deploy.sh probe` 查看通信日志。默认 `NCCL_P2P_DISABLE=1`，确认平台支持 GPU 直连后再尝试设为 0 |
+| 权重校验失败 | 根据报错移走损坏文件和对应目录下的 `.verified.json`，重新下载该版本。避免多个作业同时写入同一目录 |
+| `smoke` 报端口占用 | 检查是否已有服务运行，必要时修改 `config.local` 中的 `PORT`。测试和隧道转发使用同一端口 |
+| 通信通过，但模型未启动 | 打开终端中 `Server log` 指向的 `$MODEL_ROOT/serve-*.log`，查看第一条异常。若加载后显存不足，先停掉占卡进程，再尝试 `MAX_LEN=2048`。仍不足时可申请四张卡并设置 `TP=4` |
+| 切换节点后找不到解释器或模型 | 检查共享 SSD 挂载路径和 `config.local`。系统镜像、Python 路径或 CUDA 版本变化时，先将对应虚拟环境目录改名备份，再执行该阶段的安装命令 |
 
-在 4090 节点使用已安装匹配版本的 Isaac Sim 和 Isaac Lab 2.x 环境，确认允许访问场景资产。填写 ISAAC_PYTHON 为能导入 isaaclab 的 Python 可执行文件绝对路径，RUN_ROOT 为本次实验的共享 SSD 新目录。默认 Cartpole 不需要相机。
+## 2. 在 4090 上检查 Isaac Lab
+
+训练示例使用 `Isaac-Cartpole-v0`，接收一维状态向量并输出归一化连续动作。当前尚未接入 GTAQ 专用任务。若使用相机、字典观测、动作分块或特殊动作缩放，请先阅读第 5 节。
+
+在 4090 节点准备相互兼容的 Isaac Sim 和 Isaac Lab 2.x，并确认能访问场景资产。将 `ISAAC_PYTHON` 填为该环境中能导入 `isaaclab` 的 Python 可执行文件绝对路径。将 `RUN_ROOT` 填为本次实验在共享 SSD 上的新目录，后续 SFT 和 PPO 共用这个目录。
 
 ```bash
 bash train.sh sim-test
-# 可选，生成随机动作样本，只检查跨阶段数据通路
-bash train.sh fixture
 ```
 
-sim-test 要输出 PASS、观测和动作形状。fixture 只支持默认任务，独占创建 RUN_ROOT/fixture.jsonl。测试时将 SFT_DATA 填成该文件的绝对路径。随机动作没有示范价值。正式训练换新 RUN_ROOT 和真实数据。
+看到 `PASS: reset and step` 及观测、动作的形状，说明环境能完成重置和一步仿真。已有示范数据时，可直接进入第 3 节。
 
-## 3. 切换至 H100，做连续动作监督微调
+如果只想检查数据能否从仿真传到训练阶段，可执行 `bash train.sh fixture`。该命令仅支持默认 Cartpole 任务，会创建 `$RUN_ROOT/fixture.jsonl`，同名文件已存在时会退出。把该文件的绝对路径填入 `SFT_DATA` 即可测试。样本由随机动作生成，不能用于评估策略效果。正式训练时请更换 `RUN_ROOT`，并把 `SFT_DATA` 指向真实示范数据。
 
-释放 4090 后重新申请 H100，进入共享 SSD 上的仓库。填写 SFT_DATA 为 JSONL 绝对路径。每行一组浮点向量，obs 是 Isaac Lab 返回的 policy 观测，action 已按环境要求归一化至 [-1,1]。以下仅展示格式。
+## 3. 切换到 H100，训练 LoRA 和动作头
+
+释放 4090 后申请 H100，进入共享 SSD 上的同一仓库。检查 `CUDA_BUILD` 是否适配当前节点，将 `SFT_DATA` 填为 JSONL 文件的绝对路径。每行包含一组观测和动作，`obs` 对应 Isaac Lab 的 `policy` 观测，`action` 的各分量应在 [-1, 1] 内。请确保各维度的排列顺序、单位和归一化方式与仿真环境一致。
 
 ```json
 {"obs":[0.01,0.0,-0.02,0.04],"action":[0.1]}
@@ -78,9 +109,13 @@ bash train.sh bf16
 bash train.sh sft
 ```
 
-这里的 SFT 是行为克隆。任务指令和数值状态转为文本，取 Qwen 最后一个隐藏状态，通过动作头预测连续动作，以 MSE 更新注意力 LoRA 和动作头。BF16 原始基座只读。保存 sft/adapter、head.pt 和 READY，无需复制整套权重。数据顺序、单位、归一化和指令必须与仿真一致。
+`setup-h100` 创建 `.h100` 环境。`bf16` 下载或重新校验原始权重。训练脚本将任务指令和状态向量转为文本，用 Qwen 最后一个位置的隐藏状态预测连续动作，再根据示范动作的均方误差更新注意力层的 LoRA 参数和动作头。默认按 `SFT_EPOCHS=1` 遍历一次数据集，原始 BF16 权重保持不变。
 
-## 4. 释放 H100，申请同节点三张 4090
+切换节点前，确认 `$RUN_ROOT/sft/` 下已有 `adapter/`、`head.pt` 和 `READY`。保留这个目录和 `$MODEL_ROOT/bf16`，下一阶段会同时读取两者。释放持久盘前请另行备份。
+
+## 4. 在三张 RTX 4090 上执行在线 PPO
+
+释放 H100，申请同一节点的三张 4090，回到共享 SSD 上的仓库。确认 `ISAAC_PYTHON` 在新节点上可用，并检查 `CUDA_BUILD`。沿用 SFT 阶段的 `RUN_ROOT`、`TASK` 和 `INSTRUCTION`。PPO 启动时会核对任务名、指令、观测维度和动作维度，任一项不匹配都会退出。
 
 ```bash
 bash train.sh setup-4090
@@ -88,12 +123,18 @@ bash train.sh sim-test
 bash train.sh ppo
 ```
 
-PPO 从原始文件加载时将冻结的语言基座量化为 NF4，恢复 H100 保存的 LoRA 和动作头。不会启动 BF16 推理服务，也不使用 GPTQ 服务采样。前两张卡按各 32 层切分，第三张通过独立 Python 进程执行 Isaac Lab。PPO 使用 tanh 高斯动作、环境奖励、MLP Critic、GAE 和裁剪目标。默认 2 个并行环境、8 步、1 轮采样、2 轮更新。先检查有限的 loss 和落盘文件，再增大 HORIZON 和 UPDATES。
+`setup-4090` 创建独立的 `.ppo4090` 环境。PPO 按 `CUDA_VISIBLE_DEVICES` 的顺序分配设备，前两张卡各加载 32 层，第三张卡在独立进程中运行 Isaac Lab。`SERVE_GPUS` 只影响部署脚本。策略模型在读取 BF16 权重时将冻结基座量化为 NF4，再加载 SFT 保存的 LoRA 和动作头。
 
-输出在 RUN_ROOT/ppo 下，包含适配器、动作头、Critic、log_std 和 READY。不会覆盖已有输出。当前仅保存最终参数，无优化器断点恢复。简化实现把超时和终止都作为回合边界，长时任务应根据真实终止观测调整 bootstrap。
+默认使用 2 个并行环境（`NUM_ENVS=2`），每个环境采样 8 步（`HORIZON=8`）。脚本默认只采集一批数据（`UPDATES=1`），对每批数据执行 2 轮更新。策略使用经 tanh 变换的高斯分布生成动作，结合环境奖励、MLP 价值网络和广义优势估计（GAE）计算 PPO 裁剪目标。
+
+首次运行后，检查日志中的 `mean reward` 和 `last loss` 是否为有限数值，并核对 `$RUN_ROOT/ppo/` 下的 `adapter/`、`head.pt`、`ppo.pt` 和 `READY`。这些文件用于确认参数已保存。判断策略是否改善还需要单独评估任务表现。
+
+脚本只保存最终参数，不支持恢复优化器状态。若要增大 `HORIZON` 或 `UPDATES` 后重新训练，请先将已有的 `ppo/` 目录改名归档，保留同级的 `sft/`。脚本会从 SFT 结果重新开始，遇到已有的输出目录会退出。
 
 ## 5. 接入其他任务
 
-- TASK 填注册的 Gym 任务名。TASK_IMPORT 可填 Isaac 环境中可导入的注册模块。INSTRUCTION 填任务指令，SFT 和 PPO 保持一致。
-- 当前仅支持批量扁平 policy 状态及归一化连续动作，按 Isaac Lab 自动重置约定处理。相机、多模态、字典观测、动作分块或特殊动作缩放需要适配 sim.py 和 policy.py。尚未接入专用 GTAQ 任务。
-- [vLLM 参数](https://docs.vllm.ai/en/v0.21.0/cli/serve/) · [Isaac Lab 任务注册](https://isaac-sim.github.io/IsaacLab/v2.2.1/source/tutorials/03_envs/register_rl_env_gym.html) · [官方 INT4 模型](https://huggingface.co/Qwen/Qwen3.5-27B-GPTQ-Int4)
+在 SFT 前将 `TASK` 设为已注册的 Gym 任务名，将 `INSTRUCTION` 设为任务指令。若需导入自定义任务注册模块，请在 `TASK_IMPORT` 中填写 Isaac Lab 环境能导入的模块名。
+
+接入新任务时，先在 [sim.py](sim.py) 中检查观测提取、动作缩放和自动重置行为，再核对 [policy.py](policy.py) 的输入编码与动作分布。当前实现把超时和真正终止都当作回合结束。若任务需要在超时时估计后续回报，应保留重置前的最后一次观测，并用它计算价值估计。
+
+更多参数见 [vLLM 服务文档](https://docs.vllm.ai/en/v0.21.0/cli/serve/) 和 [Isaac Lab 任务注册文档](https://isaac-sim.github.io/IsaacLab/v2.2.1/source/tutorials/03_envs/register_rl_env_gym.html)。
