@@ -1,4 +1,4 @@
-"""State-conditioned Gaussian policy. One H100 for SFT, two 4090s + a simulator GPU for PPO."""
+"""State-conditioned Gaussian policy with GPTQ or BF16/NF4 training paths."""
 import json
 import os
 from pathlib import Path
@@ -13,31 +13,35 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoTokenizer, BitsAndBytesConfig, Qwen3_5ForConditionalGeneration
 
 cfg = os.environ
-root = Path(cfg["RUN_ROOT"])
-base = Path(cfg["MODEL_ROOT"]) / "bf16"
+root = Path(cfg.get("RUN_ROOT", ""))
+int4 = cfg.get("TRAIN_BASE") == "int4"
+base = Path(cfg["MODEL_ROOT"]) / ("int4" if int4 else "bf16")
+smoke = sys.argv[1] == "smoke"
 sft_dir = root / "sft"
-sft = sys.argv[1] == "sft"
+sft = smoke or sys.argv[1] == "sft"
 dest = sft_dir if sft else root / "ppo"
-if dest.exists():
+if not smoke and dest.exists():
     raise SystemExit(f"Output exists: {dest}. Choose a new run or archive this output.")
 
 if not sft:
     if not (sft_dir / "READY").exists():
         raise SystemExit("Complete SFT first")
-    # Restrict the training process to GPUs 0,1 in the supplied allocation.
+    if json.loads((sft_dir / "READY").read_text()).get("base", "bf16") != base.name:
+        raise SystemExit("SFT base mismatch: select ppo-int4 for GPTQ or ppo for BF16 SFT")
+    sim_index = 1 if int4 else 2
     ids = cfg.get("CUDA_VISIBLE_DEVICES", "0,1,2").split(",")
-    if len(ids) < 3 or len(set(ids[:3])) != 3:
-        raise SystemExit("Allocate three distinct 4090 GPUs")
-    cfg["CUDA_VISIBLE_DEVICES"] = ",".join(ids[:2])
+    if len(set(ids[:sim_index + 1])) != sim_index + 1:
+        raise SystemExit(f"Allocate {sim_index + 1} distinct GPUs")
+    cfg["CUDA_VISIBLE_DEVICES"] = ",".join(ids[:sim_index])
 
 torch.manual_seed(42)
 for key in ("HORIZON", "NUM_ENVS", "UPDATES", "SFT_EPOCHS"):
     if int(cfg[key]) < 1:
         raise ValueError(f"{key} must be positive")
-if int(cfg["NUM_ENVS"]) * int(cfg["HORIZON"]) < 2:
+if not sft and int(cfg["NUM_ENVS"]) * int(cfg["HORIZON"]) < 2:
     raise ValueError("PPO requires at least two transitions")
 device = "cuda:0"
-out = device if sft else "cuda:1"
+out = device if sft or int4 else "cuda:1"
 
 
 def data():
@@ -53,14 +57,23 @@ def data():
                 yield x[None], a[None]
 
 
+def metadata(obs_size, act_size):
+    meta = {"task": cfg["TASK"], "instruction": cfg["INSTRUCTION"],
+            "obs": obs_size, "action": act_size}
+    if int4:
+        meta.update(base="int4", revision=json.loads((base / ".verified.json").read_text())["revision"])
+    return meta
+
+
 def build(obs_size, act_size):
     global net, actor, tokenizer
     expected = "H100" if sft else "4090"
-    for i in range(1 if sft else 2):
-        if expected not in torch.cuda.get_device_name(i):
-            raise RuntimeError(f"Expected {expected} on GPU {i}")
+    if not int4:
+        for i in range(1 if sft else 2):
+            if expected not in torch.cuda.get_device_name(i):
+                raise RuntimeError(f"Expected {expected} on GPU {i}")
     options = dict(dtype=torch.bfloat16, device_map={"": 0}, local_files_only=True)
-    if not sft:
+    if not sft and not int4:
         # Explicit layer split avoids inference-only CPU/disk dispatch hooks.
         mapping = {"model.visual": 0, "model.language_model.embed_tokens": 0,
                    "model.language_model.rotary_emb": 0, "model.language_model.norm": 1,
@@ -70,9 +83,18 @@ def build(obs_size, act_size):
             load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
             bnb_4bit_compute_dtype=torch.bfloat16))
     tokenizer = AutoTokenizer.from_pretrained(base, padding_side="left")
-    model = Qwen3_5ForConditionalGeneration.from_pretrained(base, **options)
-    model.requires_grad_(False)
-    backbone = model.model.language_model
+    if int4:
+        from gptq_base import check_product, load_backbone
+        if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+            raise SystemExit("GPTQ training requires CUDA with BF16 support")
+        print(torch.cuda.get_device_name(0), "free GiB", torch.cuda.mem_get_info()[0] / 2**30)
+        if smoke:
+            check_product(device)
+        backbone = load_backbone(base, device)
+    else:
+        model = Qwen3_5ForConditionalGeneration.from_pretrained(base, **options)
+        model.requires_grad_(False)
+        backbone = model.model.language_model
     if sft:
         net = get_peft_model(backbone, LoraConfig(
             r=8, lora_alpha=16, lora_dropout=0.0, target_modules=["q_proj", "v_proj"]))
@@ -83,8 +105,8 @@ def build(obs_size, act_size):
     actor = nn.Linear(backbone.config.hidden_size, act_size).to(out)
     if not sft:
         actor.load_state_dict(torch.load(sft_dir / "head.pt", map_location=out, weights_only=True))
-    return {"task": cfg["TASK"], "instruction": cfg["INSTRUCTION"],
-            "obs": obs_size, "action": act_size}
+    net.print_trainable_parameters()
+    return metadata(obs_size, act_size)
 
 
 def mean(states):
@@ -118,10 +140,30 @@ def save(meta, extra=None):
 
 
 def supervise():
-    x, a = next(data())
+    if smoke and not cfg.get("SFT_DATA"):
+        x, a = torch.tensor([[0.01, 0., -0.02, 0.04]]), torch.tensor([[0.1]])
+    else:
+        sample = next(data(), None)
+        if sample is None:
+            raise SystemExit("SFT_DATA contains no samples")
+        x, a = sample
     meta = build(x.shape[-1], a.shape[-1])
     variables = params()
-    opt = torch.optim.AdamW(variables, lr=2e-5)
+    opt = torch.optim.AdamW(variables, lr=2e-5, weight_decay=0.0 if int4 else 0.01)
+    if smoke:
+        adapters = [p for n, p in net.named_parameters() if "lora_B" in n and p.requires_grad]
+        if not adapters:
+            raise RuntimeError("No LoRA parameters found")
+        before = [p.detach().clone() for p in adapters]
+        head = actor.weight.detach().clone()
+        loss = (mean(x).tanh() - a.to(out)).square().mean()
+        update(loss, opt, variables)
+        if not torch.isfinite(loss) or torch.equal(head, actor.weight) or not any(
+                not torch.equal(old, p) for old, p in zip(before, adapters)):
+            raise RuntimeError("Expected finite loss and updated LoRA and action head")
+        print("PASS: GPTQ LoRA + head update", loss.item(),
+              "peak GiB", torch.cuda.max_memory_allocated() / 2**30)
+        return
     for epoch in range(int(cfg["SFT_EPOCHS"])):
         for step, (x, a) in enumerate(data()):
             if x.shape[-1] != meta["obs"] or a.shape[-1] != meta["action"]:
@@ -145,7 +187,7 @@ def ppo(sock):
     states, dim = read()
     x = torch.tensor(states, dtype=torch.float32)
     expected = json.loads((sft_dir / "READY").read_text())
-    if expected != dict(task=cfg["TASK"], instruction=cfg["INSTRUCTION"], obs=x.shape[1], action=dim):
+    if expected != metadata(x.shape[1], dim):
         raise ValueError("SFT and Isaac Lab task, instruction or dimensions differ")
     meta = build(x.shape[-1], dim)
     critic = nn.Sequential(nn.Linear(x.shape[-1], 128), nn.Tanh(), nn.Linear(128, 1)).to(out)
@@ -198,7 +240,7 @@ if sft:
     supervise()
 else:
     parent, child = socket.socketpair()
-    worker_env = dict(cfg, CUDA_VISIBLE_DEVICES=ids[2])
+    worker_env = dict(cfg, CUDA_VISIBLE_DEVICES=ids[sim_index])
     worker = subprocess.Popen([cfg["ISAAC_PYTHON"], "sim.py", str(child.fileno())],
                               pass_fds=(child.fileno(),), env=worker_env)
     child.close()

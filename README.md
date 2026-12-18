@@ -1,14 +1,50 @@
 # 在启智平台部署 Qwen3.5-27B，并用 Isaac Lab 训练连续动作策略
 
-如果只需要在 RTX 4090 上启动 INT4 文本服务，完成第 1 节即可。训练策略时，先在 4090 上检查 Isaac Lab 环境，再切换到 H100 做监督微调（SFT），最后回到 4090 做在线 PPO。两个阶段通过共享 SSD 传递训练结果，PPO 直接用策略模型采样，无需启动文本服务。
+只需要 GPTQ INT4 文本服务时，完成第 1 节即可。已有官方 INT4 权重和 48 GB 4090 时，可按下方步骤直接训练连续动作策略。原有的 H100 BF16 SFT 和 4090 NF4 PPO 流程见第 2 至 4 节。两条训练路线均由策略模型自行采样，训练前先停止 vLLM。
 
 本分支 `cluster/4090-ppo-h100-sft` 支持单节点多卡，原来的 RTX 5090 单卡版本保留在 `main`。下表给出首次申请资源的建议，尚未在启智平台实卡验证。
 
 | 作业 | 建议申请的 GPU | 如何确认作业完成 |
 | --- | --- | --- |
 | GPTQ INT4 文本服务 | 同一节点的 2 张 RTX 4090 24 GB | 默认配置下，`smoke` 输出 `PASS: INT4 chat completion on TP=2` 并正常退出 |
+| GPTQ LoRA SFT | 1 张 48 GB 4090 | `smoke-int4` 通过，正式训练后生成 `sft/READY` |
+| GPTQ 在线 PPO | 同一节点 2 张 4090，第一张 48 GB | 生成 `ppo/READY` |
 | 连续动作 SFT | 1 张 H100 80 GB | 生成 `$RUN_ROOT/sft/READY` |
 | Isaac Lab 在线 PPO | 同一节点的 3 张 RTX 4090 | 日志中有 `mean reward` 和 `last loss`，且生成 `$RUN_ROOT/ppo/READY` |
+
+## 已下载 GPTQ INT4 时，直接在 4090 上训练
+
+以下命令在启智平台的仓库目录中执行。请保留原来的 `config.local` 和 `MODEL_ROOT`。新环境 `.sft-int4` 与部署环境分开，脚本只读取 `$MODEL_ROOT/int4`。如尚未下载权重，请先按第 1 节完成配置、安装和 `bash deploy.sh int4`。
+
+```bash
+git pull --ff-only
+bash train.sh setup-int4
+bash train.sh smoke-int4
+```
+
+当 `SFT_DATA` 留空时，测试使用一条内置样本。填入有效路径后，测试使用数据集第一条记录。它先对照小型浮点矩阵检查 GPTQ 解包和输入梯度，再加载真实模型，执行一次前向、反向和优化器更新。看到 `PASS: GPTQ LoRA + head update` 表示 LoRA 和动作头均有变化。测试只在内存中更新参数，不会生成正式训练结果。
+
+正式训练前，编辑 `config.local`。将 `RUN_ROOT` 填为新的实验目录，`SFT_DATA` 填为示范数据的 JSONL 绝对路径。按任务填写 `TASK` 和 `INSTRUCTION`。每行必须包含一维数值向量 `obs` 和 `action`，动作分量范围为 [-1, 1]。输入文本长度上限为 1024 个 token。此入口只训练连续动作，暂不接收聊天记录或图片。
+
+```json
+{"obs":[0.01,0.0,-0.02,0.04],"action":[0.1]}
+```
+
+```bash
+set -o pipefail
+bash train.sh sft-int4 2>&1 | tee sft-int4.log
+```
+
+SFT 使用第一张可见 GPU，每步一条样本，训练注意力层的 `q_proj` 和 `v_proj` LoRA（rank 8）及动作头。训练结束后检查 `$RUN_ROOT/sft/` 中的 `adapter/`、`head.pt` 和 `READY`。只有最后一轮的参数会保存。请保留原始权重和这些文件。
+
+继续 PPO 时沿用同一 `RUN_ROOT`，按第 2 节填写 `ISAAC_PYTHON` 并申请同一节点的两张卡。第一张可见卡运行策略和价值网络，第二张运行 Isaac Lab。脚本会检查基座版本、任务、指令及输入输出维度。
+
+```bash
+bash train.sh sim-test
+bash train.sh ppo-int4
+```
+
+`sft-int4` 和 `ppo-int4` 仅支持仓库固定版本的 Qwen3.5-27B-GPTQ-Int4。加载器跳过视觉编码器和语言输出头，前馈层以 INT4 保存，每次矩阵乘法临时解包一层，并在反向传播时重新解包以计算输入梯度。这种 PyTorch 实现减少了常驻显存，但会增加计算开销。无需另装 GPTQModel。出现量化格式或分组检查错误时，请先用 `bash deploy.sh int4` 重新校验已有分片。单卡显存不足时请释放占卡进程或改用更大显存的卡，调整部署参数 `TP` 不影响训练。
 
 ## 1. 在两张 RTX 4090 上验证 INT4 文本服务
 

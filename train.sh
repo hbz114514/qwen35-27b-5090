@@ -7,11 +7,20 @@ set +a
 : "${MODEL_ROOT:?Set MODEL_ROOT}"
 [[ "$MODEL_ROOT" == /* ]] || exit 2
 mode=${1:-}
+kind=bf16
 case "$mode" in
+  setup-int4|smoke-int4|sft-int4|ppo-int4)
+    bin=.sft-int4/bin
+    kind=int4
+    mode=${mode%-int4}
+    [[ $mode != setup ]] || mode=setup-int4
+    ;;
   setup-h100|sft|bf16) bin=.h100/bin ;;
   setup-4090|ppo|sim-test|fixture) bin=.ppo4090/bin ;;
-  *) echo "Usage: bash train.sh setup-h100|bf16|sft|setup-4090|sim-test|fixture|ppo"; exit 2 ;;
+  *) echo "Usage: bash train.sh setup-int4|smoke-int4|sft-int4|ppo-int4|setup-h100|bf16|sft|setup-4090|sim-test|fixture|ppo"; exit 2 ;;
 esac
+export TRAIN_BASE="$kind"
+export PATH="$PWD/$bin:$PATH"
 export HF_HOME="${HF_HOME:-$MODEL_ROOT/.hf}"
 export HF_HUB_DOWNLOAD_TIMEOUT=120
 if [[ $mode == setup-* ]]; then
@@ -20,7 +29,9 @@ if [[ $mode == setup-* ]]; then
   if [[ ${CUDA_BUILD:-cu130} == cu129 ]]; then
     "$bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu129 torch==2.11.0+cu129
   fi
-  "$bin/python" -m pip install --no-cache-dir torch==2.11.0 transformers==5.7.0 peft==0.19.1 accelerate==1.13.0 bitsandbytes==0.49.2
+  extras=()
+  if [[ $kind == bf16 ]]; then extras+=(bitsandbytes==0.49.2); fi
+  "$bin/python" -m pip install --no-cache-dir torch==2.11.0 transformers==5.7.0 peft==0.19.1 accelerate==1.13.0 ninja "${extras[@]}"
   "$bin/python" -m pip check
   "$bin/python" -m pip freeze > "$bin/../installed.txt"
   exit 0
@@ -37,12 +48,14 @@ if [[ $mode == sim-test || $mode == ppo || $mode == fixture ]]; then
   fi
   if [[ $mode == sim-test ]]; then exec "$ISAAC_PYTHON" sim.py; fi
 fi
-: "${RUN_ROOT:?Set RUN_ROOT}"
-[[ "$RUN_ROOT" == /* ]] || exit 2
+if [[ $mode != smoke ]]; then
+  : "${RUN_ROOT:?Set RUN_ROOT}"
+  [[ "$RUN_ROOT" == /* ]] || exit 2
+fi
 if [[ $mode == sft ]]; then
   : "${SFT_DATA:?Set SFT_DATA to your JSONL file}"
   [[ -s "$SFT_DATA" ]] || { echo "Missing or empty SFT_DATA"; exit 2; }
 fi
 export HF_HUB_OFFLINE=1
-"$bin/python" weights.py check-bf16
+"$bin/python" weights.py "check-$kind"
 exec "$bin/python" policy.py "$mode"

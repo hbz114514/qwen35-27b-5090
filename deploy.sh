@@ -18,6 +18,7 @@ if [[ -n ${SERVE_GPUS:-} ]]; then
   export CUDA_VISIBLE_DEVICES="$SERVE_GPUS"
 fi
 bin=.serve4090/bin
+export PATH="$PWD/$bin:$PATH"
 probe() {
   nvidia-smi
   nvidia-smi topo -m || true
@@ -46,7 +47,7 @@ case "${1:-}" in
               --extra-index-url https://download.pytorch.org/whl/cu129
               torch==2.11.0+cu129 torchvision==0.26.0+cu129 torchaudio==2.11.0+cu129)
     fi
-    "$bin/python" -m pip install --no-cache-dir "${engine[@]}" transformers==5.7.0 'huggingface_hub>=1,<2'
+    "$bin/python" -m pip install --no-cache-dir "${engine[@]}" transformers==5.7.0 'huggingface_hub>=1,<2' ninja
     "$bin/python" -m pip check
     "$bin/python" -m pip freeze > .serve4090/installed.txt
     ;;
