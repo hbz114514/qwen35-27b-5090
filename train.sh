@@ -9,7 +9,7 @@ set +a
 mode=${1:-}
 kind=bf16
 case "$mode" in
-  setup-int4|smoke-int4|sft-int4|ppo-int4)
+  setup-int4|smoke-int4|sft-int4|ppo-int4|temporal-int4|inspect-int4)
     bin=.sft-int4/bin
     kind=int4
     mode=${mode%-int4}
@@ -17,7 +17,7 @@ case "$mode" in
     ;;
   setup-h100|sft|bf16) bin=.h100/bin ;;
   setup-4090|ppo|sim-test|fixture) bin=.ppo4090/bin ;;
-  *) echo "Usage: bash train.sh setup-int4|smoke-int4|sft-int4|ppo-int4|setup-h100|bf16|sft|setup-4090|sim-test|fixture|ppo"; exit 2 ;;
+  *) echo "Usage: bash train.sh setup-int4|smoke-int4|sft-int4|ppo-int4|inspect-int4|temporal-int4|setup-h100|bf16|sft|setup-4090|sim-test|fixture|ppo"; exit 2 ;;
 esac
 export TRAIN_BASE="$kind"
 export PATH="$PWD/$bin:$PATH"
@@ -37,6 +37,11 @@ if [[ $mode == setup-* ]]; then
   exit 0
 fi
 if [[ $mode == bf16 ]]; then exec "$bin/python" weights.py bf16; fi
+if [[ $mode == inspect || $mode == temporal ]]; then
+  : "${TEMPORAL_ROOT:?Set TEMPORAL_ROOT to the video archive}"
+  command -v ffmpeg >/dev/null || { echo "ffmpeg is required"; exit 2; }
+  if [[ $mode == inspect ]]; then exec "$bin/python" -u temporal.py --inspect; fi
+fi
 if [[ $mode == sim-test || $mode == ppo || $mode == fixture ]]; then
   : "${ISAAC_PYTHON:?Set ISAAC_PYTHON to the executable in the Isaac Lab environment}"
   [[ -x "$ISAAC_PYTHON" ]] || exit 2
@@ -58,4 +63,5 @@ if [[ $mode == sft ]]; then
 fi
 export HF_HUB_OFFLINE=1
 "$bin/python" weights.py "check-$kind"
+if [[ $mode == temporal ]]; then exec "$bin/python" -u temporal.py; fi
 exec "$bin/python" policy.py "$mode"

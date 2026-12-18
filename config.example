@@ -17,3 +17,5 @@ UPDATES=1
 SFT_EPOCHS=1
 INSTRUCTION='Balance the pole on the cart.'
 CUDA_BUILD=cu130
+# Only for inspect-int4 / temporal-int4. Keep the archive outside git.
+TEMPORAL_ROOT=''

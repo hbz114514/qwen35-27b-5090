@@ -85,8 +85,26 @@ def load_backbone(folder, device):
         for name in ("gate_proj", "up_proj", "down_proj"):
             setattr(layer.mlp, name, PackedMLPLinear(getattr(layer.mlp, name)))
 
+    load_component(net, folder, device, "model.language_model.")
+    for module in net.modules():
+        if isinstance(module, PackedMLPLinear):
+            module.validate()
+    print("Loaded frozen GPTQ language model", flush=True)
+    return net
+
+
+def load_vision(folder, device):
+    from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5VisionConfig
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
+    config = json.loads((folder / "config.json").read_text())["vision_config"]
+    with init_empty_weights(include_buffers=False):
+        net = Qwen3_5VisionModel(Qwen3_5VisionConfig.from_dict(config))
+    load_component(net, folder, device, "model.visual.")
+    return net.eval()
+
+
+def load_component(net, folder, device, prefix):
     index = json.loads((folder / "model.safetensors.index.json").read_text())["weight_map"]
-    prefix = "model.language_model."
     shards = defaultdict(list)
     for key, shard in index.items():
         if key.startswith(prefix):
@@ -102,8 +120,3 @@ def load_backbone(folder, device):
                 weights[key.removeprefix(prefix)] = tensors.get_tensor(key).to(device)
     net.load_state_dict(weights, strict=True, assign=True)
     net.to(device).requires_grad_(False)
-    for module in net.modules():
-        if isinstance(module, PackedMLPLinear):
-            module.validate()
-    print("Loaded frozen GPTQ language model", flush=True)
-    return net

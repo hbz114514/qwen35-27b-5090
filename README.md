@@ -12,7 +12,24 @@
 | 连续动作 SFT | 1 张 H100 80 GB | 生成 `$RUN_ROOT/sft/READY` |
 | Isaac Lab 在线 PPO | 同一节点的 3 张 RTX 4090 | 日志中有 `mean reward` 和 `last loss`，且生成 `$RUN_ROOT/ppo/READY` |
 
-## 已下载 GPTQ INT4 时，直接在 4090 上训练
+## 使用视频区间标注做时序 SFT
+
+视频任务使用独立的 `temporal-int4` 入口。配置文件中的 `TEMPORAL_ROOT` 指向归档根目录，`MODEL_ROOT` 指向已有 `int4/` 的目录，`RUN_ROOT` 指向新的输出目录。节点需要安装 FFmpeg。训练环境与下文的 `setup-int4` 相同。
+
+```bash
+bash train.sh setup-int4
+bash train.sh inspect-int4
+set -o pipefail
+bash train.sh temporal-int4 2>&1 | tee temporal.log
+```
+
+脚本读取 `Experiments/*/qwen_time_*/labels.json`，检查训练与留出序列是否重叠。只使用 TACO 和 ARCTIC 的 `part=train` 视频。每行包含 `ds`、`seq`、`k`、`video`、`n`、`step`、`part` 和 `intervals`。每个区间依次保存起始帧、结束帧、左右边界截断标记，结束帧不包含在区间内。检查命令会从各数据源各解码一个样本，可在下载模型期间执行。
+
+每轮从每段训练视频中取一个窗口，按标注步长最多采样 16 帧，70% 的窗口优先覆盖区间边界。冻结 Qwen3.5 视觉编码器，将每帧的特征池化为 4 个向量后按时间顺序送入 GPTQ 语言模型。训练注意力 LoRA 和三通道分类头，分别预测逐帧活动状态、起点和终点。该任务使用二元交叉熵，边界标签以 4 帧为标准差做高斯平滑。截断边界不生成正峰值。
+
+首次打印 `SFT step=1` 前，脚本会检查损失、梯度及 LoRA 和分类头的参数变化。第 1 步、之后每 250 步和训练结束时，脚本将适配器、分类头和元数据写到 `$RUN_ROOT/temporal/step-*/`。当前实现不包含断点续训、留出集评估或连续动作预测，产生的分类头不能直接供下文的机器人 PPO 使用。
+
+## 已下载 GPTQ INT4 时，直接在 4090 上训练连续动作
 
 以下命令在启智平台的仓库目录中执行。请保留原来的 `config.local` 和 `MODEL_ROOT`。新环境 `.sft-int4` 与部署环境分开，脚本只读取 `$MODEL_ROOT/int4`。如尚未下载权重，请先按第 1 节完成配置、安装和 `bash deploy.sh int4`。
 
