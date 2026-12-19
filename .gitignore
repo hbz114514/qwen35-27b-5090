@@ -12,3 +12,6 @@
 !/sim.py
 !/gptq_base.py
 !/temporal.py
+!/int4-manifest.json
+!/resume_int4.py
+!/resume_temporal.sh

@@ -1,0 +1,162 @@
+{
+  "repo": "Qwen/Qwen3.5-27B-GPTQ-Int4",
+  "revision": "8f0c09f227ae570e79617c6d9172b59df9c16081",
+  "files": {
+    ".gitattributes": {
+      "size": 1570,
+      "sha256": null,
+      "blob": "52373fe24473b1aa44333d318f578ae6bf04b49b",
+      "mirror": false
+    },
+    "LICENSE": {
+      "size": 11343,
+      "sha256": null,
+      "blob": "1d5180a42f1c3383ba7c7bd0a50f0837ef0168df",
+      "mirror": true
+    },
+    "README.md": {
+      "size": 92793,
+      "sha256": null,
+      "blob": "0145819784dac314ce8267dc322ffd25411dc203",
+      "mirror": true
+    },
+    "chat_template.jinja": {
+      "size": 7756,
+      "sha256": null,
+      "blob": "a585dec894e63da457d9440ec6aa7caa16d20860",
+      "mirror": true
+    },
+    "config.json": {
+      "size": 4669,
+      "sha256": null,
+      "blob": "65ccc258f7fc8062e897fd3e0c0c401519c5187f",
+      "mirror": true
+    },
+    "configuration.json": {
+      "size": 51,
+      "sha256": null,
+      "blob": "3a6d425685de8896b2bc8b59b671e41aea1d7bf3",
+      "mirror": true
+    },
+    "count_param_ratio.py": {
+      "size": 4544,
+      "sha256": null,
+      "blob": "99ab6d70c2988f0dbb13ed781c7b56bb9478071c",
+      "mirror": true
+    },
+    "generation_config.json": {
+      "size": 244,
+      "sha256": null,
+      "blob": "85b45ab4f3a24f95a061c5260559471a259187cc",
+      "mirror": true
+    },
+    "merges.txt": {
+      "size": 3353259,
+      "sha256": null,
+      "blob": "a494e019ca1502219fd0128658b979e5f05ae8e8",
+      "mirror": true
+    },
+    "model.safetensors-00001-of-00011.safetensors": {
+      "size": 5131969216,
+      "sha256": "0b01785e669196ff2fe4f9cd4d19439872bb06fb18effc287725d4096abeebbe",
+      "blob": "5de6d71af262a49a2a2db4d3d9ec8d1e20b6b6c6",
+      "mirror": true
+    },
+    "model.safetensors-00002-of-00011.safetensors": {
+      "size": 1786025456,
+      "sha256": "8b4cf248fc6f0f2eee0da1a868d8f7b45c65b4681d3d5446cc591a8017ba6ec5",
+      "blob": "daedecf99384b54000e229c98ee53cb5f3cb250d",
+      "mirror": true
+    },
+    "model.safetensors-00003-of-00011.safetensors": {
+      "size": 1390279328,
+      "sha256": "d85936c75ca775cd3ffc4dc58c973b43e9b5dc24caab5abfac960164023e2a13",
+      "blob": "88b6c1f01603a74226b1f95190c357376ebeb8e6",
+      "mirror": true
+    },
+    "model.safetensors-00004-of-00011.safetensors": {
+      "size": 1390230184,
+      "sha256": "20c35f321c4e8b834c4a4e1e312e55eeb4298ce5e960070bf2b42b73e17d57ed",
+      "blob": "d817ace3f59161e77ae84a183683eb2419eac5ec",
+      "mirror": true
+    },
+    "model.safetensors-00005-of-00011.safetensors": {
+      "size": 1390279328,
+      "sha256": "cb74599dd6cece8bd37bfe075dfa97615ef9276c65c957bc53252f2280386ffa",
+      "blob": "386494043a8c9e35bb02337db63d53ca2e3e8fc3",
+      "mirror": true
+    },
+    "model.safetensors-00006-of-00011.safetensors": {
+      "size": 1390328480,
+      "sha256": "92df5e75752ae53ab86fdc381a36c3c40a7ae99a0f113a5a217c1f57e272c6c9",
+      "blob": "0969ab5037690b09a2e43166b54c47438f8d281e",
+      "mirror": true
+    },
+    "model.safetensors-00007-of-00011.safetensors": {
+      "size": 1390279312,
+      "sha256": "b519c144601884c2c051efa4e926529c8f2210bdb4b34c7597ab79d2b10d14a9",
+      "blob": "5a5d09756a33a5841b605dfadf3ed72f442fb16f",
+      "mirror": true
+    },
+    "model.safetensors-00008-of-00011.safetensors": {
+      "size": 3521865632,
+      "sha256": "104ee5a904437fec15e93a35f6ec32f165ad6d557df99c571497357cb82dfc2f",
+      "blob": "efe99a9d4be37842693f26cf80733214cd412eb2",
+      "mirror": true
+    },
+    "model.safetensors-00009-of-00011.safetensors": {
+      "size": 5347745520,
+      "sha256": "71a153d882242734a1fc7e000734727f00f6ec8ca70b044f5e44fcf97736ef8f",
+      "blob": "9f7839ce1aa5b6e5f5adb8d48d6808ec91507c1b",
+      "mirror": true
+    },
+    "model.safetensors-00010-of-00011.safetensors": {
+      "size": 5347749200,
+      "sha256": "146745698b9f21940e2982beb1816a0eef3b80d77ab9cd884695b9a08c2697eb",
+      "blob": "68c89236caa9f661cddd19e728c0666a029e0a33",
+      "mirror": true
+    },
+    "model.safetensors-00011-of-00011.safetensors": {
+      "size": 2148512760,
+      "sha256": "d947ce7483c4109b55039f1359f4494d22390cf123568100abd89816802f097d",
+      "blob": "82c72b2b06aab1ffd1b0e9618afb4b7ee2bfbc0b",
+      "mirror": true
+    },
+    "model.safetensors.index.json": {
+      "size": 194871,
+      "sha256": null,
+      "blob": "63479b9a12f50dbe2ebd6139dde6625cce227f59",
+      "mirror": true
+    },
+    "preprocessor_config.json": {
+      "size": 390,
+      "sha256": null,
+      "blob": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+      "mirror": true
+    },
+    "tokenizer.json": {
+      "size": 12807982,
+      "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+      "blob": "a73a846725794819aa6e1c9e97d8dc9671c2006d",
+      "mirror": true
+    },
+    "tokenizer_config.json": {
+      "size": 16710,
+      "sha256": null,
+      "blob": "eda48d3e75a8e59a8479ee4ec8b37f76e711d9c1",
+      "mirror": true
+    },
+    "video_preprocessor_config.json": {
+      "size": 385,
+      "sha256": null,
+      "blob": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+      "mirror": true
+    },
+    "vocab.json": {
+      "size": 6722759,
+      "sha256": null,
+      "blob": "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176",
+      "mirror": true
+    }
+  }
+}
