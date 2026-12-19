@@ -191,3 +191,34 @@ bash train.sh ppo
 接入新任务时，先在 [sim.py](sim.py) 中检查观测提取、动作缩放和自动重置行为，再核对 [policy.py](policy.py) 的输入编码与动作分布。当前实现把超时和真正终止都当作回合结束。若任务需要在超时时估计后续回报，应保留重置前的最后一次观测，并用它计算价值估计。
 
 更多参数见 [vLLM 服务文档](https://docs.vllm.ai/en/v0.21.0/cli/serve/) 和 [Isaac Lab 任务注册文档](https://isaac-sim.github.io/IsaacLab/v2.2.1/source/tutorials/03_envs/register_rl_env_gym.html)。
+
+## 无头桌面任务与独立 PPO 基线
+
+在启智 Linux 实例中使用单独的 Python 3.11 环境。配置参考 [Isaac Lab 2.3.2 安装说明](https://isaac-sim.github.io/IsaacLab/v2.3.2/source/setup/installation/isaaclab_pip_installation.html)。脚本关闭窗口，不启用摄像头。默认使用物理 GPU 2，首次启动需要能访问 NVIDIA Franka 资产，或指定包括依赖资源的本地 PANDA_USD 路径。首次运行 Isaac Sim 前请阅读 NVIDIA 许可并按平台要求操作。
+
+| 名称 | 目标 | 成功标准 |
+| --- | --- | --- |
+| brush | 固定圆柱刷具扫过盘面，对应 TACO 的滚刷清洁盘子 | 根据工具与盘面的几何距离判定，25 个采样点累计覆盖至少 20 个 |
+| door | 拉开铰链柜门后关回 | 先达到 60°，再回到 5° 以内，角速度低于 0.15 rad/s |
+| tidy | 将桌面两只瓶子放入同一收纳盒并移开手 | 两只瓶子的中心均在盒内指定范围，速度和角速度低于阈值，手距两瓶均超过 12 cm |
+
+成功条件连续满足 15 个控制步后结束。刷具覆盖是累计值。门和收纳按完整任务留出，可能与原视频共享抓取等子动作。三个任务共享 72 维状态和 8 维动作，分别控制七个关节增量和夹爪开度。
+
+默认 TABLE_HOME 为仓库旁的 isaac 目录。将私有尺寸文件放在其 assets/rich.json 中。front 是柜面宽、高、厚，handle 是把手长、伸出距离、厚度，单位为米。levels 按瓶身从底到顶给出各层半径、高度，生成时统一缩放至瓶底直径 40 mm。参数取自 Rich Knowledge 的 StorageFurniture 和 Bottle。柜面改为铰接安装，盘、盒与刷具为程序生成的简化几何。请勿提交私有尺寸和生成资产。
+
+```bash
+bash table.sh setup
+bash table.sh assets
+SIM_GPU=2 NUM_ENVS=4 bash table.sh check all
+STEPS=131072 bash table.sh train brush
+```
+
+自检逐个启动无头应用，检查 reset、32 步零动作、有限值、维度和再次 reset。每项应输出 PASS。默认虚拟环境 /tmp/gtaq-lab 随实例回收，可用 LAB_VENV 指向持久目录。已有环境可设置 ISAAC_PYTHON。
+
+训练使用 Stable-Baselines3 的 MLP 策略，独立于视频 SFT。加载训练输出的 policy.zip 进行冻结评估，先记录两个留出任务的成功率，再分别从同一原始策略继续训练。续训会生成新目录。该基线无法验证 Qwen 时序 LoRA 的迁移收益，后者仍需视觉观测与动作策略适配。
+
+```bash
+export CHECKPOINT=/absolute/path/to/brush/policy.zip
+for task in brush door tidy; do EPISODES=100 bash table.sh eval "$task"; done
+for task in door tidy; do bash table.sh train "$task"; done
+```

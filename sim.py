@@ -37,7 +37,13 @@ try:
                         obs, *_ = env.step(action)
                 print("Random smoke fixture only:", path, flush=True)
             elif not args:
-                env.step(torch.zeros(shape, device="cuda:0"))
+                for _ in range(32):
+                    obs, reward, _, _, _ = env.step(torch.zeros(shape, device="cuda:0"))
+                    if not torch.isfinite(obs["policy"]).all() or not torch.isfinite(reward).all():
+                        raise FloatingPointError("Invalid observation or reward")
+                if task.startswith("GTAQ-"):
+                    assert obs["policy"].shape == (shape[0], 72) and shape[-1] == 8
+                env.reset()
                 print("PASS: reset and step", task, obs["policy"].shape, shape, flush=True)
             else:
                 sock = socket.socket(fileno=int(args[0]))

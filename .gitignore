@@ -15,3 +15,7 @@
 !/int4-manifest.json
 !/resume_int4.py
 !/resume_temporal.sh
+!/make_scene.py
+!/table.sh
+!/tabletop.py
+!/table_ppo.py
