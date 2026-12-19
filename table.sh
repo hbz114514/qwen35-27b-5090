@@ -12,7 +12,7 @@ case "$mode" in
   setup)
     [[ -x "$venv/bin/python" ]] || uv venv --python 3.11 "$venv"
     printf 'setuptools<81\n' > "$home/build-constraints.txt"
-    uv pip install --python "$venv/bin/python" --build-constraint "$home/build-constraints.txt" \
+    uv pip install --python "$venv/bin/python" -b "$home/build-constraints.txt" \
       --extra-index-url https://pypi.nvidia.com --index-strategy unsafe-best-match \
       'isaaclab[isaacsim,sb3]==2.3.2' torch==2.7.0 torchvision==0.22.0
     exit ;;
@@ -26,8 +26,12 @@ case "$mode" in
 esac
 [[ -x "$py" && -f "$TABLE_ASSETS/geometry.json" ]] || { echo 'Missing Isaac Python or assets'; exit 2; }
 if [[ "$mode" == check && "$task" == all ]]; then
-  for t in brush door tidy; do bash table.sh check "$t"; done
-  exit
+  status=0
+  for t in brush door tidy; do
+    echo "Checking $t"
+    timeout 600 bash table.sh check "$t" || status=1
+  done
+  exit "$status"
 fi
 case "$task" in brush|door|tidy) ;; *) exit 2 ;; esac
 export CUDA_VISIBLE_DEVICES=${SIM_GPU:-2}

@@ -178,11 +178,11 @@ class TableEnv(DirectRLEnv):
             reach = (xyz-tip[:, None]).norm(dim=-1).masked_fill(inside, 2.).min(1).values
             score = 3*inside.float().sum(1) - diff[..., :2].norm(dim=-1).sum(1)
             score -= torch.where(inside.all(1), 0., reach)
-            done = (inside & still).all(1) & (reach > 1.) & ((xyz-tip[:, None]).norm(dim=-1) > .12).all(1)
+            done = (inside & still).all(1) & ((xyz-tip[:, None]).norm(dim=-1) > .12).all(1)
             fail = (xyz[..., 2] < -.04).any(1)
         feat[:, 31] = self.hold.float()/15
         return torch.cat((data.joint_pos, data.joint_vel, tip, quat, self.targets,
-                          feat, self.actions[:, :6]), 1), score, done, fail
+                          feat, data.body_vel_w[:, self.hand]), 1), score, done, fail
 
     def _get_dones(self):
         _, score, done, fail = self._features(True)
