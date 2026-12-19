@@ -20,7 +20,15 @@ def begin(name):
 
 def finish(path):
     stage.GetRootLayer().Export(str(path))
-    assert Usd.Stage.Open(str(path)).GetDefaultPrim()
+    reopened = Usd.Stage.Open(str(path))
+    assert reopened.GetDefaultPrim().GetPath() == "/Prop"
+    assert any(p.HasAPI(P.CollisionAPI) for p in reopened.Traverse())
+    if path.stem == "door":
+        hinge = P.RevoluteJoint.Get(reopened, "/Prop/hinge")
+        assert hinge.GetUpperLimitAttr().Get() == 85.
+        for rel in (hinge.GetBody0Rel(), hinge.GetBody1Rel()):
+            assert reopened.GetPrimAtPath(rel.GetTargets()[0]).HasAPI(P.RigidBodyAPI)
+    print("Verified", path.name)
 
 
 def shape(name, pos, size, color=tan):
