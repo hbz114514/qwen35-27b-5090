@@ -21,15 +21,19 @@ case "$mode" in
       exec "$USD_PYTHON" make_scene.py "$TABLE_ASSETS"
     fi
     exec uv run --no-project --python 3.11 --with usd-core make_scene.py "$TABLE_ASSETS" ;;
-  check|train|eval) ;;
-  *) echo 'Use setup | assets | check | train | eval'; exit 2 ;;
+  check|trial|train|eval) ;;
+  *) echo 'Use setup | assets | check | trial | train | eval'; exit 2 ;;
 esac
 [[ -x "$py" && -f "$TABLE_ASSETS/geometry.json" ]] || { echo 'Missing Isaac Python or assets'; exit 2; }
-if [[ "$mode" == check && "$task" == all ]]; then
+if [[ "$mode" == trial ]]; then
+  export TRIAL_DIR=${TRIAL_DIR:-"$home/trial_$(date +%s)"}
+  mkdir -p "$TRIAL_DIR"
+fi
+if [[ ("$mode" == check || "$mode" == trial) && "$task" == all ]]; then
   status=0
   for t in brush door tidy; do
     echo "Checking $t"
-    timeout 600 bash table.sh check "$t" || status=1
+    timeout 600 bash table.sh "$mode" "$t" || status=1
   done
   exit "$status"
 fi
@@ -40,5 +44,8 @@ export TABLE_OUT="$home/runs/$task"
 unset DISPLAY WAYLAND_DISPLAY
 if [[ $mode == check ]]; then
   exec "$py" sim.py
+fi
+if [[ $mode == trial ]]; then
+  exec "$py" sim.py trial
 fi
 exec "$py" table_ppo.py "$mode"

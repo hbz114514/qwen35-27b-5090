@@ -20,3 +20,4 @@
 !/tabletop.py
 !/table_ppo.py
 !/plot_loss.py
+!/trial.py

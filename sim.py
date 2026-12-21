@@ -20,6 +20,8 @@ try:
         importlib.import_module(os.environ["TASK_IMPORT"])
     task = os.environ["TASK"]
     cfg = parse_env_cfg(task, device="cuda:0", num_envs=int(os.environ["NUM_ENVS"]))
+    if args == ["trial"]:
+        cfg.seed = int(os.getenv("SEED", "42"))
     env = gym.make(task, cfg=cfg)
     try:
         with torch.inference_mode():
@@ -27,7 +29,10 @@ try:
             shape = env.unwrapped.action_space.shape
             if obs["policy"].ndim != 2 or len(shape) != 2:
                 raise ValueError("Expected flat vector observations and continuous actions")
-            if args == ["fixture"]:
+            if args == ["trial"]:
+                from trial import run
+                run(env, obs["policy"], cfg.seed)
+            elif args == ["fixture"]:
                 path = os.path.join(os.environ["RUN_ROOT"], "fixture.jsonl")
                 with open(path, "x", encoding="utf-8") as file:
                     for _ in range(4):
