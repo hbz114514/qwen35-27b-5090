@@ -145,3 +145,49 @@ if __name__=="__main__":
     scan("TACO","pose tool target annotation best_video".split(),["pose","tool","target"],["annotation"],
          "ready human_status needs_review T_status E_status".split())
     show("END")
+
+def coverage():
+    from collections import defaultdict
+    paths = [s[66:] for s in path("SHA256SUMS").read_text().splitlines() if len(s)>66]
+    show("manifest",len(paths),len(set(paths)),Counter(p.split("/")[0] for p in paths))
+    for key in ["ARCTIC/pose/data/", "ARCTIC/pose/paired11/", "Real4/evidence/sim/", "TACO/geometry/", "Experiments/physical_QA/"]:
+        pp=[p for p in paths if p.startswith(key)]
+        show(key,len(pp),Counter(Path(p).suffix for p in pp).most_common(10))
+        show(Counter(Path(p).name for p in pp).most_common(5))
+        if "data/" in key:
+            show(Counter(p.split(".")[-2].split("/")[-1] for p in pp).most_common(6))
+            for kind in ["object","mano","smplx","egocam"]:
+                sample=next((p for p in pp if p.endswith("."+kind+".npy")),None)
+                if sample:
+                    with path(sample).open("rb") as f:
+                        ver=np.lib.format.read_magic(f)
+                        show(kind,np.lib.format.read_array_header_1_0(f) if ver==(1,0) else ver)
+        if "sim/" in key:
+            show([p[len(key):] for p in pp if p.endswith((".csv",".npz",".jsonl"))][:6])
+    shown=Counter()
+    for r in index("Real4"):
+        if r["annotation"]:
+            o=readj(r["annotation"])
+            if not shown[o["task"]]:
+                show(o["task"],str(o["rubric"])[:160],str(o["scores"])[:70])
+            shown[o["task"]]+=1
+    show("usable",shown)
+    rows=readj(next(root.glob("Experiments/*/qwen_time_*/labels.json")))
+    for ds in "TA":
+        sets=defaultdict(set)
+        for r in rows:
+            if r["ds"]==ds:
+                sets[r["part"]].add(r["seq"])
+        for k,v in sets.items():
+            show(ds,k,len(v),{l:len(v&b) for l,b in sets.items() if k!=l})
+    rr=[r for r in rows if r["ds"]=="T" and r["part"]=="train"]
+    show("TACO train brush",len([r for r in rr if r["group"]=="(brush, roller, plate)"]),len({r["seq"] for r in rr if r["group"]=="(brush, roller, plate)"}))
+    for name in ["TACO","ARCTIC"]:
+        rr=index(name)
+        show(name,"examples",[(k,v) for k,v in rr[0].items() if k in ("pose","tool","target","frames","valid_frames","fps","triplet")])
+        if name=="TACO":
+            show("TACO stats",Counter(r["fps"] for r in rr).most_common(5),len({r["triplet"] for r in rr}),sum(r["frames"]==r["valid_frames"] for r in rr))
+        else:
+            show("ARCTIC",sum(int(r["pose_frames"] or 0) for r in rr),sum(int(r["current_events"] or 0) for r in rr))
+    show("paths checked",len(paths),"absent/empty",sum(not (root/p).is_file() or (root/p).stat().st_size==0 for p in paths if not Path(p).is_absolute() and ".." not in Path(p).parts))
+
