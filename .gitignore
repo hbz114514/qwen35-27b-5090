@@ -21,3 +21,4 @@
 !/table_ppo.py
 !/plot_loss.py
 !/trial.py
+!/trial_report.py
