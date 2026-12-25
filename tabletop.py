@@ -78,6 +78,16 @@ class TableEnv(DirectRLEnv):
             tool.CreateHeightAttr(.09)
             tool.AddTranslateOp().Set((0., 0., .14))
             UsdPhysics.CollisionAPI.Apply(tool.GetPrim())
+        if os.getenv("RECORD_RGB") == "1":
+            from isaaclab.sensors import TiledCamera, TiledCameraCfg
+            camera_cfg = TiledCameraCfg(
+                prim_path=PREFIX+"Camera", width=256, height=256, data_types=["rgb"],
+                spawn=sim.PinholeCameraCfg(focal_length=20., horizontal_aperture=24.,
+                                           clipping_range=(.02,10.)),
+                offset=TiledCameraCfg.OffsetCfg(pos=(.48,-.88,.95),
+                                                rot=(.9238795,.3826834,0.,0.),convention="opengl"))
+            self.camera = TiledCamera(camera_cfg)
+            self.scene.sensors["camera"] = self.camera
         self.scene.clone_environments(copy_from_source=False)
         light = sim.DomeLightCfg(intensity=1800.)
         light.func("/World/Light", light)
@@ -185,13 +195,21 @@ class TableEnv(DirectRLEnv):
                           feat, data.body_vel_w[:, self.hand]), 1), score, done, fail
 
     def _get_dones(self):
-        _, score, done, fail = self._features(True)
+        snapshot, score, done, fail = self._features(True)
         self.hold = torch.where(done, self.hold + 1, 0)
         success = self.hold >= 15
         self.reward = torch.where(self.episode_length_buf > 1, score-self.prev, 0.)
         self.reward += 10*success.float() - 3*fail.float() - .001*self.actions.square().sum(1)
         self.prev = score
         self.extras["success"] = success
+        # Capture progress before DirectRLEnv auto-resets completed slots.
+        if self.task == "brush":
+            progress = self.covered.float().mean(1)
+        elif self.task == "door":
+            progress = self.door.data.joint_pos[:,0].clone()
+        else:
+            progress = snapshot[:,55:57].sum(1)
+        self.extras["progress"] = progress
         return success | fail, self.episode_length_buf >= self.max_episode_length
 
     def _get_rewards(self):

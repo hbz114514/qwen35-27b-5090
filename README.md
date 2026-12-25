@@ -14,6 +14,8 @@
 
 ## 使用视频区间标注做时序 SFT
 
+[启智 V2 操作手册](QIZHI_V2.md) 包含旧模型评估、多任务训练、恢复、三任务多种子仿真和录像推理命令。
+
 视频任务使用独立的 `temporal-int4` 入口。配置文件中的 `TEMPORAL_ROOT` 指向归档根目录，`MODEL_ROOT` 指向已有 `int4/` 的目录，`RUN_ROOT` 指向新的输出目录。节点需要安装 FFmpeg。训练环境与下文的 `setup-int4` 相同。
 
 ```bash
@@ -25,9 +27,9 @@ bash train.sh temporal-int4 2>&1 | tee temporal.log
 
 脚本读取 `Experiments/*/qwen_time_*/labels.json`，检查训练与留出序列是否重叠。只使用 TACO 和 ARCTIC 的 `part=train` 视频。每行包含 `ds`、`seq`、`k`、`video`、`n`、`step`、`part` 和 `intervals`。每个区间依次保存起始帧、结束帧、左右边界截断标记，结束帧不包含在区间内。检查命令会从各数据源各解码一个样本，可在下载模型期间执行。
 
-每轮从每段训练视频中取一个窗口，按标注步长最多采样 16 帧，70% 的窗口优先覆盖区间边界。冻结 Qwen3.5 视觉编码器，将每帧的特征池化为 4 个向量后按时间顺序送入 GPTQ 语言模型。训练注意力 LoRA 和三通道分类头，分别预测逐帧活动状态、起点和终点。该任务使用二元交叉熵，边界标签以 4 帧为标准差做高斯平滑。截断边界不生成正峰值。
+默认按序列分域平衡采样，每次取一个窗口，按标注步长最多采样 16 帧，70% 的窗口优先覆盖区间边界。冻结 Qwen3.5 视觉编码器，将每帧的特征池化为 4 个向量后按时间顺序送入 GPTQ 语言模型。训练注意力 LoRA 和三通道分类头，分别预测逐帧活动状态、起点和终点。该任务使用二元交叉熵，边界标签以 4 帧为标准差做高斯平滑。截断边界不生成正峰值。
 
-首次打印 `SFT step=1` 前，脚本会检查损失、梯度及 LoRA 和分类头的参数变化。第 1 步、之后每 250 步和训练结束时，脚本将适配器、分类头和元数据写到 `$RUN_ROOT/temporal/step-*/`。当前实现不包含断点续训、留出集评估或连续动作预测，产生的分类头不能直接供下文的机器人 PPO 使用。
+首次打印 `SFT step=1` 前，脚本会检查损失、梯度及 LoRA 和分类头的参数变化。第 1 步、之后每 250 步和训练结束时，脚本将适配器、分类头和元数据写到 `$RUN_ROOT/temporal/step-*/`。V2 支持断点恢复、留出集评估和仿真录像推理，分类头不能直接供下文的机器人 PPO 使用。
 
 ## 已下载 GPTQ INT4 时，直接在 4090 上训练连续动作
 
@@ -194,7 +196,7 @@ bash train.sh ppo
 
 ## 无头桌面任务与独立 PPO 基线
 
-在启智 Linux 实例中使用单独的 Python 3.11 环境。配置参考 [Isaac Lab 2.3.2 安装说明](https://isaac-sim.github.io/IsaacLab/v2.3.2/source/setup/installation/isaaclab_pip_installation.html)。脚本关闭窗口，不启用摄像头。默认使用物理 GPU 2，首次启动需要能访问 NVIDIA Franka 资产，或指定包括依赖资源的本地 PANDA_USD 路径。首次运行 Isaac Sim 前请阅读 NVIDIA 许可并按平台要求操作。
+在启智 Linux 实例中使用单独的 Python 3.11 环境。配置参考 [Isaac Lab 2.3.2 安装说明](https://isaac-sim.github.io/IsaacLab/v2.3.2/source/setup/installation/isaaclab_pip_installation.html)。脚本默认关闭窗口和摄像头。默认继承调度器的可见 GPU，首次启动需要能访问 NVIDIA Franka 资产，或指定包括依赖资源的本地 PANDA_USD 路径。首次运行 Isaac Sim 前请阅读 NVIDIA 许可并按平台要求操作。
 
 | 名称 | 目标 | 成功标准 |
 | --- | --- | --- |
@@ -209,7 +211,7 @@ bash train.sh ppo
 ```bash
 bash table.sh setup
 bash table.sh assets
-SIM_GPU=2 NUM_ENVS=4 bash table.sh check all
+NUM_ENVS=4 bash table.sh check all
 STEPS=131072 bash table.sh train brush
 ```
 

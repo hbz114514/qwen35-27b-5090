@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 
+import numpy as np
 import torch
 from isaaclab.utils.math import compute_pose_error, quat_apply
 from tabletop import GEO, HINGE, PLATE, TRAY
@@ -76,10 +77,17 @@ def run(env, state, seed):
     active = set(range(n))
     totals = [0.]*n
     summary = []
+    frames = [[] for _ in range(n)]
+    stride = int(os.getenv("RGB_STRIDE","4"))
+    if stride < 1:
+        raise ValueError("RGB_STRIDE must be positive")
+    if hasattr(e,"camera"):
+        for _ in range(4):
+            e.sim.render()
     with (path / (e.task + "_steps.csv")).open("x", newline="") as file:
         out = csv.writer(file)
         out.writerow(["env", "step", "pre_tip_x", "pre_tip_y", "pre_tip_z", "reward",
-                      "return", "terminated", "timeout", "success"] + [f"a{i}" for i in range(8)])
+                      "return", "terminated", "timeout", "success", "progress"] + [f"a{i}" for i in range(8)])
         for t in range(1, e.max_episode_length+2):
             target = schedule[-1][1]
             for (a, u), (b, v) in zip(schedule, schedule[1:]):
@@ -89,6 +97,10 @@ def run(env, state, seed):
             action = control(e, state, target)
             if not torch.isfinite(action).all():
                 raise ValueError("Non-finite action")
+            if hasattr(e,"camera") and (t-1)%stride==0:
+                pixels = e.camera.data.output["rgb"].cpu().numpy()
+                for i in active:
+                    frames[i].append((t-1,pixels[i].copy()))
             before = state[:, 18:21].tolist()
             obs, reward, term, timeout, info = env.step(action)
             state = obs["policy"]
@@ -97,10 +109,17 @@ def run(env, state, seed):
             for i in sorted(active):
                 r, end, limit, win = float(reward[i]), bool(term[i]), bool(timeout[i]), bool(info["success"][i])
                 totals[i] += r
-                out.writerow([i, t, *before[i], r, totals[i], end, limit, win, *action[i].tolist()])
+                out.writerow([i, t, *before[i], r, totals[i], end, limit, win, float(info["progress"][i]), *action[i].tolist()])
                 if end or limit:
                     reason = "success" if win else "failure" if end else "timeout"
                     summary.append([e.task, i, seed, "scripted_dls", t, totals[i], reason, int(win)])
+                    if frames[i]:
+                        steps, rgb = zip(*frames[i])
+                        rgb = np.stack(rgb)
+                        if rgb.dtype != np.uint8 or rgb.shape[1:] != (256,256,3) or not rgb.any():
+                            raise ValueError("Invalid camera output")
+                        with (path/f"{e.task}_rgb_{i}.npz").open("xb") as archive:
+                            np.savez_compressed(archive,steps=steps,rgb=rgb,success=int(win))
                     active.remove(i)
             if not active:
                 break

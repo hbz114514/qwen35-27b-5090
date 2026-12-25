@@ -23,3 +23,11 @@
 !/trial.py
 !/trial_report.py
 !/audit_gt.py
+!/supervision.py
+!/evaluate_temporal.py
+!/tune.py
+!/test_v2.py
+!/benchmarks.py
+!/benchmark.sh
+!/v2.sh
+!/QIZHI_V2.md

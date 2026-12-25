@@ -28,6 +28,7 @@ esac
 if [[ "$mode" == trial ]]; then
   export TRIAL_DIR=${TRIAL_DIR:-"$home/trial_$(date +%s)"}
   mkdir -p "$TRIAL_DIR"
+  echo "TRIAL_DIR=$TRIAL_DIR"
 fi
 if [[ ("$mode" == check || "$mode" == trial) && "$task" == all ]]; then
   status=0
@@ -38,7 +39,7 @@ if [[ ("$mode" == check || "$mode" == trial) && "$task" == all ]]; then
   exit "$status"
 fi
 case "$task" in brush|door|tidy) ;; *) exit 2 ;; esac
-export CUDA_VISIBLE_DEVICES=${SIM_GPU:-2}
+if [[ -n ${SIM_GPU:-} ]]; then export CUDA_VISIBLE_DEVICES="$SIM_GPU"; fi
 export TASK="GTAQ-$task-v0" TASK_IMPORT=tabletop NUM_ENVS=${NUM_ENVS:-4}
 export TABLE_OUT="$home/runs/$task"
 unset DISPLAY WAYLAND_DISPLAY

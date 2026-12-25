@@ -55,8 +55,7 @@ with (root / "summary.csv").open("w", newline="") as f:
 with ZipFile(root / "report.zip", "w", ZIP_DEFLATED) as z:
     for file in files + [root / "summary.csv", root / "returns.png"]:
         z.write(file, "simulation/" + file.name)
-    for ext in ("png", "pdf", "csv"):
-        z.write(f"loss_report/loss.{ext}", f"sft/loss.{ext}")
+    # Simulation reports are independent of historical training runs.
 with ZipFile(root / "report.zip") as z:
     assert z.testzip() is None
     print("Verified", len(z.namelist()), "files in", z.filename)

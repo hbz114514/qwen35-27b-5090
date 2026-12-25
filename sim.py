@@ -8,7 +8,7 @@ from isaaclab.app import AppLauncher
 
 args = sys.argv[1:]
 sys.argv = sys.argv[:1]
-launcher = AppLauncher(headless=True, device="cuda:0")
+launcher = AppLauncher(headless=True, device="cuda:0", enable_cameras=os.getenv("RECORD_RGB")=="1")
 app = launcher.app
 try:
     import torch
