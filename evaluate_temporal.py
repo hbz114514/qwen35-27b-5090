@@ -164,10 +164,11 @@ def evaluate(root, records, output, forward, decode_rgb, source):
     print(report)
 
 
-def replay(folder, output, forward, source):
+def replay(folder, output, forward, source, locate=None):
     output.mkdir(parents=True)
     import csv
     rows = []
+    errors = defaultdict(list)
     for path in sorted(Path(folder).rglob("*_rgb_*.npz")):
         task, env = path.stem.split("_rgb_")
         trace = path.with_name(task+"_steps.csv")
@@ -189,11 +190,38 @@ def replay(folder, output, forward, source):
             correlation = None
             if len(scores)>1 and np.ptp(changes)>0 and np.ptp(scores)>0:
                 correlation = float(np.corrcoef(changes,scores)[0,1])
-            rows.append(dict(episode=str(path.relative_to(folder)),steps=steps,
+            spatial = {}
+            if locate is not None:
+                centres = np.concatenate([locate(rgb[i:i+16]) for i in range(0,len(rgb),16)])
+                if not np.isfinite(centres).all():
+                    raise ValueError(path)
+                spatial["predicted_uv"] = centres.tolist()
+                if "proxy_uv" in data:
+                    ref = data["proxy_uv"]
+                    if ref.shape!=centres.shape:
+                        raise ValueError(path)
+                    spatial["proxy_uv"] = ref.tolist()
+                    from spatial_preview import preview
+                    preview(output/f"proxy_{len(rows):04d}.png",rgb,ref,centres)
+                    spatial["preview"] = f"proxy_{len(rows):04d}.png"
+                    for j,name in enumerate(("tcp","task_point")):
+                        valid = ((ref[:,j]>=0)&(ref[:,j]<1)).all(1)
+                        spatial[name+"_valid"] = int(valid.sum())
+                        if valid.any():
+                            for method,guess in (("model",centres[:,j]),("constant",np.full_like(ref[:,j],.5))):
+                                distances = np.linalg.norm(guess[valid]-ref[valid,j],axis=1)*256
+                                key = name+"_"+method+"_px"
+                                spatial[key] = float(distances.mean())
+                                errors[task+"/"+key].extend(distances.tolist())
+            rows.append(dict(spatial=spatial,episode=str(path.relative_to(folder)),steps=steps,
                              progress_after_reset_frame=values.tolist(),active_change_corr=correlation,
                              success=int(data["success"]),mean_active=float(p[:,0].mean()),
                              probabilities=p.round(5).tolist()))
     if not rows:
         raise ValueError("No recorded episodes")
-    (output/"replay.json").write_text(json.dumps(dict(checkpoint=source,episodes=rows)))
+    metrics = {k:dict(mean_px=float(np.mean(v)),frames=len(v),
+                      within_32px=float(np.mean(np.array(v)<=32))) for k,v in errors.items()}
+    (output/"replay.json").write_text(json.dumps(dict(checkpoint=source,episodes=rows,metrics=metrics),
+                                                allow_nan=False))
+    print(metrics)
     print("Scored recordings",len(rows))

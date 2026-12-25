@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mode=${1:-help}
 if [[ $mode == help ]]; then
-  echo 'bash v2.sh check | smoke | train | resume | val | human | replay'
+  echo 'bash v2.sh check | smoke | train | resume | val | human | replay | affordance | trace'
   exit
 fi
 : "${V2_ROOT:?Export V2_ROOT as a fresh absolute experiment directory}"
@@ -19,12 +19,22 @@ case "$mode" in
     set +a
     : "${TEMPORAL_ROOT:?Missing archive}"
     "$py" -m unittest -v test_v2
+    if [[ ${SFT_V3:-0} == 1 ]]; then "$py" -m unittest -v test_v3; fi
     bash train.sh inspect-int4
     "$py" weights.py check-int4
     ;;
+  affordance)
+    bash train.sh affordance-int4 2>&1 | tee -a "$V2_ROOT/affordance.log"
+    ;;
+  trace)
+    set -a
+    source ./config.local
+    set +a
+    exec "$py" trace_probe.py
+    ;;
   smoke|train|resume)
     if [[ $mode == resume ]]; then
-      : "${SFT_RESUME:?Set SFT_RESUME to a complete V2 step directory}"
+      : "${SFT_RESUME:?Set SFT_RESUME to a complete step directory}"
       [[ -s "$SFT_RESUME/training.pt" && -s "$SFT_RESUME/READY" ]] || exit 2
       unset SFT_INIT
     else

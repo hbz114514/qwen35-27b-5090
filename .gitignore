@@ -31,3 +31,10 @@
 !/benchmark.sh
 !/v2.sh
 !/QIZHI_V2.md
+!/affordance.py
+!/affordance_data.py
+!/trace_probe.py
+!/test_v3.py
+!/v3.sh
+!/QIZHI_V3.md
+!/spatial_preview.py

@@ -1,5 +1,6 @@
 """Temporal SFT on RGB clips with interval supervision. Read-only archive."""
 import collections
+from functools import lru_cache
 import json
 import math
 import os
@@ -82,13 +83,19 @@ def clip(row, rng):
     return decode_rgb(row,ticks), targets(row,ticks)
 
 
+@lru_cache(maxsize=1)
+def sync_args():
+    help_text = subprocess.check_output(["ffmpeg","-hide_banner","-h","full"],stderr=subprocess.STDOUT)
+    return ["-fps_mode","passthrough"] if b"-fps_mode" in help_text else ["-vsync","0"]
+
+
 def decode_rgb(row, ticks):
     first, step = ticks[0], row["step"]
     filt = (f"trim=start_frame={first}:end_frame={ticks[-1]+1},"
             f"select=not(mod(n\\,{step})),scale={SIDE}:{SIDE}:force_original_aspect_ratio=decrease,"
             f"pad={SIDE}:{SIDE}:(ow-iw)/2:(oh-ih)/2")
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "4",
-           "-i", str(ROOT / row["video"]), "-an", "-vf", filt, "-vsync", "0",
+           "-i", str(ROOT / row["video"]), "-an", "-vf", filt, *sync_args(),
            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
     buf = subprocess.check_output(cmd, timeout=180)
     rgb = np.frombuffer(buf, np.uint8).reshape(-1, SIDE, SIDE, 3)
@@ -114,9 +121,10 @@ def train(rows, mode='train'):
     cfg = settings()
     torch.manual_seed(cfg["seed"])
     training = mode == "train"
+    v3 = os.getenv("SFT_V3")=="1" if training else mode=="affordance"
     resume = os.getenv("SFT_RESUME")
     init = os.getenv("SFT_INIT")
-    if resume and init:
+    if training and resume and init:
         raise ValueError("Choose either SFT_INIT or SFT_RESUME")
     source = (resume or init) if training else os.environ["SFT_CHECKPOINT"]
     device = "cuda:0"
@@ -168,38 +176,76 @@ def train(rows, mode='train'):
         merged = vision(patches, grid_thw=grid, return_dict=True).pooler_output
         spatial = merged.view(t, side, side, dim).permute(0, 3, 1, 2)
         pooled = F.adaptive_avg_pool2d(spatial.float(), (2, 2))
-        return pooled.permute(0, 2, 3, 1).reshape(1, t * 4, dim).to(prefix.dtype)
+        tokens = pooled.permute(0,2,3,1).reshape(1,t*4,dim).to(prefix.dtype)
+        return tokens,spatial.permute(0,2,3,1)
 
     def encode(rgb):
-        inputs = torch.cat([prefix,features(rgb)],dim=1)
+        tokens,spatial = features(rgb)
+        inputs = torch.cat([prefix,tokens],dim=1)
         hidden = net(inputs_embeds=inputs,use_cache=False,return_dict=True).last_hidden_state
-        return hidden[0,prefix.shape[1]+3::4].float()
+        return hidden[0,prefix.shape[1]+3::4].float(),spatial
 
+    extras = []
+    if not training and mode=="replay":
+        v3 = "interaction" in meta.get("config",{})
+    if v3:
+        from affordance_data import Labels,extra_rows
+        from affordance import Interaction,extra_rgb,epoch_rows,evaluate as evaluate_interaction
+        data = Labels(ROOT,rows if training else dataset())
+        interaction = Interaction(dim,data.vocab,data.levels).to(device)
+        cfg["interaction"] = dict(version=3,vocab=data.vocab,levels=data.levels)
+        if training:
+            extras = extra_rows(ROOT,manifest(),"train")
+            cfg["interaction_weight"] = float(os.getenv("INTERACTION_WEIGHT",".2"))
+            if not 0 < cfg["interaction_weight"] <= 10:
+                raise ValueError("Invalid interaction weight")
+        elif meta.get("config",{}).get("interaction")!=cfg["interaction"]:
+            raise ValueError("Expected V3 checkpoint with matching vocab and rubrics")
+        if source and not resume and (not training or "interaction" in meta.get("config",{})):
+            if meta.get("config",{}).get("interaction")!=cfg["interaction"]:
+                raise ValueError("Incompatible interaction heads")
+            interaction.load_state_dict(torch.load(folder/"interaction.pt",map_location="cpu",weights_only=True))
     if not training:
         from evaluate_temporal import evaluate, replay
         net.eval()
         head.eval()
+        if v3:
+            interaction.eval()
+        if mode=="affordance":
+            return evaluate_interaction(ROOT,manifest(),output,encode,interaction,data,decode_rgb,
+                                        sync_args(),source,int(os.getenv("EVAL_LIMIT","0")))
         @torch.inference_mode()
         def forward(rgb):
-            return head(encode(rgb)).sigmoid().cpu().numpy()
+            z,spatial = encode(rgb)
+            return head(z).sigmoid().cpu().numpy()
+        @torch.inference_mode()
+        def locate(rgb):
+            z,spatial = encode(rgb)
+            h = interaction.shared(z)
+            logits = interaction.maps(h,spatial)
+            centres = interaction.centres(logits)
+            return centres.cpu().numpy()
         if mode=="replay":
-            return replay(os.environ["TRIAL_DIR"],output,forward,source)
+            return replay(os.environ["TRIAL_DIR"],output,forward,source,locate if v3 else None)
         return evaluate(ROOT,manifest(),output,forward,decode_rgb,source)
 
     import hashlib
-    cfg["manifest"] = hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
+    cfg["manifest"] = hashlib.sha256(json.dumps(rows+extras,sort_keys=True).encode()).hexdigest()
     net.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     net.train()
     net.print_trainable_parameters()
     aux = nn.ModuleDict()
     if cfg["motion"] or cfg["semantic"]:
-        data = Auxiliary(ROOT,rows)
+        if not v3:
+            data = Auxiliary(ROOT,rows)
         cfg["classes"] = data.classes
         if cfg["motion"]:
             for ds in ("T","A"):
                 aux[ds] = make_head(1)
         if cfg["semantic"]:
             aux["triplet"] = make_head(len(data.classes))
+    if v3:
+        aux["interaction"] = interaction
     adapters = [p for p in net.parameters() if p.requires_grad]
     heads = list(head.parameters()) + list(aux.parameters())
     variables = adapters + heads
@@ -209,7 +255,7 @@ def train(rows, mode='train'):
     step = 0
     if resume:
         if meta.get("config") != cfg:
-            raise ValueError("Resume requires identical V2 data and settings")
+            raise ValueError("Resume requires identical data, training version and settings")
         state = torch.load(folder/"training.pt",map_location="cpu",weights_only=True)
         aux.load_state_dict(state["aux"])
         opt.load_state_dict(state["optimizer"])
@@ -217,7 +263,9 @@ def train(rows, mode='train'):
         torch.cuda.set_rng_state(state["cuda"])
         step = meta["step"]
         del state
-    per_epoch = len(schedule(rows,cfg,0))
+    def plan(epoch):
+        return epoch_rows(rows,extras,cfg,epoch) if v3 else schedule(rows,cfg,epoch)
+    per_epoch = len(plan(0))
     total = min(per_epoch*epochs,int(os.getenv("MAX_STEPS",str(per_epoch*epochs))))
     every = int(os.getenv("SAVE_EVERY","250"))
     if step>=total or every<1:
@@ -231,6 +279,8 @@ def train(rows, mode='train'):
         dest.mkdir()
         net.save_pretrained(dest/"adapter",save_embedding_layers=False)
         torch.save(head.state_dict(),dest/"head.pt")
+        if v3:
+            torch.save(interaction.state_dict(),dest/"interaction.pt")
         torch.save(dict(aux=aux.state_dict(),optimizer=opt.state_dict(),cpu=torch.get_rng_state(),
                         cuda=torch.cuda.get_rng_state()),dest/"training.pt")
         info = dict(step=step,frames=FRAMES,image_size=SIDE,labels=["active","start","end"],
@@ -240,40 +290,55 @@ def train(rows, mode='train'):
         print("Checkpoint",dest)
 
     for epoch in range(step//per_epoch,epochs):
-        for row in schedule(rows,cfg,epoch)[step%per_epoch:]:
+        for row in plan(epoch)[step%per_epoch:]:
             start = time.monotonic()
             rng = random.Random(cfg["seed"]*1000000007+step)
-            ticks = sample(row,rng,cfg["mask"])
-            y = targets(row,ticks)
-            rgb = decode_rgb(row,ticks)
             opt.zero_grad(set_to_none=True)
-            z = encode(rgb)
-            logits = head(z)
-            w = torch.from_numpy(weights(row,ticks,y,cfg)).to(device)
-            bce = F.binary_cross_entropy_with_logits(logits,torch.from_numpy(y).to(device),
-                                                     pos_weight=pos,reduction="none")
-            loss = (bce*w).sum()/w.sum().clamp_min(1)
-            if not row["intervals"]:
-                loss = loss*cfg["zero"]
-            log = dict(k=row["k"],ds=row["ds"],ticks=ticks.tolist(),temporal=loss.item(),
-                       masked=int((w==0).sum()),positive=y.sum(0).tolist())
-            if cfg["motion"]:
-                values = data.motion(row,ticks)
-                if values is not None and np.isfinite(values).any():
-                    target = torch.from_numpy(values).to(device)
-                    valid = target.isfinite()
-                    pred = aux[row["ds"]](z[1:]).flatten()
-                    motion = F.smooth_l1_loss(pred[valid],target[valid])
-                    loss = loss + cfg["motion"]*motion
-                    log.update(motion=motion.item(),motion_count=int(valid.sum()))
-            if cfg["semantic"] and row["ds"]=="T":
-                label = data.classes.index(data.label(row))
-                semantic = F.cross_entropy(aux["triplet"](z[-1:]),torch.tensor([label],device=device))
-                loss = loss + cfg["semantic"]*semantic
-                log.update(semantic=semantic.item())
+            if row["ds"] in ("Q","R"):
+                rgb = extra_rgb(ROOT,row,sync_args())
+                z,spatial = encode(rgb)
+                loss,metrics = interaction.losses(z,spatial,row,{})
+                log = dict(k=row["k"],ds=row["ds"],**metrics)
+            else:
+                ticks = sample(row,rng,cfg["mask"])
+                y = targets(row,ticks)
+                rgb = decode_rgb(row,ticks)
+                z,spatial = encode(rgb)
+                logits = head(z)
+                w = torch.from_numpy(weights(row,ticks,y,cfg)).to(device)
+                bce = F.binary_cross_entropy_with_logits(logits,torch.from_numpy(y).to(device),
+                                                         pos_weight=pos,reduction="none")
+                loss = (bce*w).sum()/w.sum().clamp_min(1)
+                if not row["intervals"]:
+                    loss = loss*cfg["zero"]
+                log = dict(k=row["k"],ds=row["ds"],ticks=ticks.tolist(),temporal=loss.item(),
+                           masked=int((w==0).sum()),positive=y.sum(0).tolist())
+                if cfg["motion"]:
+                    values = data.motion(row,ticks)
+                    if values is not None and np.isfinite(values).any():
+                        target = torch.from_numpy(values).to(device)
+                        valid = target.isfinite()
+                        pred = aux[row["ds"]](z[1:]).flatten()
+                        motion = F.smooth_l1_loss(pred[valid],target[valid])
+                        loss = loss + cfg["motion"]*motion
+                        log.update(motion=motion.item(),motion_count=int(valid.sum()))
+                if cfg["semantic"] and row["ds"]=="T":
+                    label = data.classes.index(data.label(row))
+                    semantic = F.cross_entropy(aux["triplet"](z[-1:]),torch.tensor([label],device=device))
+                    loss = loss + cfg["semantic"]*semantic
+                    log.update(semantic=semantic.item())
+                if v3:
+                    extra,metrics = interaction.losses(z,spatial,row,data.targets(row,ticks))
+                    loss = loss + cfg["interaction_weight"]*extra
+                    log.update(metrics)
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite temporal loss")
             loss.backward()
+            if v3 and metrics:
+                grads = [p.grad for p in interaction.parameters() if p.grad is not None]
+                if not grads:
+                    raise RuntimeError("Missing interaction gradients")
+                log["interaction_grad"] = float(torch.stack([g.detach().norm() for g in grads]).norm())
             norm = nn.utils.clip_grad_norm_(variables, 1., error_if_nonfinite=True)
             if not step:
                 tracked = [p for p in adapters if p.grad is not None and p.grad.abs().max() > 0]
@@ -299,6 +364,8 @@ def train(rows, mode='train'):
 if __name__ == "__main__":
     if "--inspect" in sys.argv:
         inspect(dataset())
+    elif "--affordance" in sys.argv:
+        train([], "affordance")
     elif "--eval" in sys.argv or "--replay" in sys.argv:
         train([], "eval" if "--eval" in sys.argv else "replay")
     else:

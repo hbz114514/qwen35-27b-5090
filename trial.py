@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from isaaclab.utils.math import compute_pose_error, quat_apply
+from isaaclab.utils.math import compute_pose_error, quat_apply, quat_apply_inverse
 from tabletop import GEO, HINGE, PLATE, TRAY
 
 
@@ -69,6 +69,27 @@ def control(e, s, target):
     return torch.cat((action.clamp(-1, 1), target[:, 7:8]), 1)
 
 
+def references(e,state):
+    # Pre-action world points. These are task proxies, not observed contacts.
+    tip = state[:,18:21]
+    if e.task=="door":
+        goal = tip+state[:,37:40]  # handle offset
+    elif e.task=="brush":
+        goal = tip.new_tensor(PLATE).expand_as(tip)
+    else:
+        bottles = state[:,37:43].reshape(-1,2,3)
+        nearest = (bottles-tip[:,None]).norm(dim=-1).argmin(1)
+        goal = bottles[torch.arange(len(tip),device=tip.device),nearest]
+    points = torch.stack((tip,goal),1)+e.scene.env_origins[:,None]
+    cam = e.camera.data
+    quat = cam.quat_w_ros[:,None].expand(-1,2,-1).reshape(-1,4)
+    local = quat_apply_inverse(quat,(points-cam.pos_w[:,None]).reshape(-1,3)).reshape(-1,2,3)
+    projected = local@cam.intrinsic_matrices.transpose(1,2)
+    uv = projected[:,:,:2]/projected[:,:,2:].clamp_min(1e-6)/256
+    valid = (local[:,:,2]>0)&((uv>=0)&(uv<1)).all(-1)
+    return torch.where(valid[:,:,None],uv,-1.).cpu().numpy()
+
+
 def run(env, state, seed):
     e = env.unwrapped
     path = Path(os.environ["TRIAL_DIR"])
@@ -99,8 +120,9 @@ def run(env, state, seed):
                 raise ValueError("Non-finite action")
             if hasattr(e,"camera") and (t-1)%stride==0:
                 pixels = e.camera.data.output["rgb"].cpu().numpy()
+                uv = references(e,state)
                 for i in active:
-                    frames[i].append((t-1,pixels[i].copy()))
+                    frames[i].append((t-1,pixels[i].copy(),uv[i].copy()))
             before = state[:, 18:21].tolist()
             obs, reward, term, timeout, info = env.step(action)
             state = obs["policy"]
@@ -114,12 +136,12 @@ def run(env, state, seed):
                     reason = "success" if win else "failure" if end else "timeout"
                     summary.append([e.task, i, seed, "scripted_dls", t, totals[i], reason, int(win)])
                     if frames[i]:
-                        steps, rgb = zip(*frames[i])
+                        steps, rgb, proxy = zip(*frames[i])
                         rgb = np.stack(rgb)
                         if rgb.dtype != np.uint8 or rgb.shape[1:] != (256,256,3) or not rgb.any():
                             raise ValueError("Invalid camera output")
                         with (path/f"{e.task}_rgb_{i}.npz").open("xb") as archive:
-                            np.savez_compressed(archive,steps=steps,rgb=rgb,success=int(win))
+                            np.savez_compressed(archive,steps=steps,rgb=rgb,success=int(win),proxy_uv=np.stack(proxy))
                     active.remove(i)
             if not active:
                 break
